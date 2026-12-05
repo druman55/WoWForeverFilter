@@ -4,9 +4,14 @@ ns.name = ADDON_NAME
 
 local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
 local metaVersion = getMeta and getMeta(ADDON_NAME, "Version")
-if type(metaVersion) ~= "string" or metaVersion == "" or metaVersion:find("@project-version@", 1, true) then
+-- The release packager replaces the version keyword in every file, so the keyword
+-- is assembled from pieces here; a literal would be rewritten to the real version.
+local VERSION_KEYWORD = "@" .. "project-version" .. "@"
+if type(metaVersion) ~= "string" or metaVersion == "" or metaVersion:find(VERSION_KEYWORD, 1, true) then
     metaVersion = "dev"
 end
+-- Release tags look like "v1.2.3"; the chat line adds its own "v".
+metaVersion = metaVersion:gsub("^[vV](%d)", "%1")
 ns.version = metaVersion
 -- Session-only debug flag; never saved.
 ns.debug = false

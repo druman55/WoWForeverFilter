@@ -1,5 +1,10 @@
 # Forever Filter
 
+## v1.1.3
+
+- **Updated for patch 12.1.7.** Forever Filter no longer shows as out of date.
+- **Fixed: version in chat.** The chat message now shows the real version instead of "vdev".
+
 ## v1.1.2
 
 - **Retail only.** Forever Filter no longer loads in WoW Forever. Forever's friends list blocks its own refresh after an addon filters it, which caused an "action blocked" message and turned filtering off. Filtering in retail is unchanged.

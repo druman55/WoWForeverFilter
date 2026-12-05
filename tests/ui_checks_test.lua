@@ -7051,7 +7051,23 @@ property("Follow-up: /ff debug is session-only and version falls back to dev", f
     local ok, err = pcall(function()
         assert(loadCore("@project-version@").version == "dev", "token not replaced")
         assert(loadCore(nil).version == "dev", "missing version not dev")
-        assert(loadCore("v1.2.3").version == "v1.2.3", "real version changed")
+        assert(loadCore("v1.2.3").version == "1.2.3", "leading v not stripped")
+        assert(loadCore("1.2.3").version == "1.2.3", "plain version changed")
+        assert(loadCore("dev-build").version == "dev-build", "non-numeric v-prefix rule too broad")
+
+        -- Packaged build: the packager replaces the keyword in every file, Core.lua included.
+        local fh = assert(io.open("ForeverFilter/Core.lua", "rb"))
+        local src = fh:read("*a")
+        fh:close()
+        local packaged = src:gsub("@project%-version@", "v1.1.3")
+        local function loadPackaged(version)
+            GetAddOnMetadata = function() return version end
+            local pns = {}
+            assert(loadstring(packaged, "=Core.lua(packaged)"))("ForeverFilter", pns)
+            return pns
+        end
+        assert(loadPackaged("v1.1.3").version == "1.1.3", "packaged build shows " .. tostring(loadPackaged("v1.1.3").version))
+        assert(loadPackaged(nil).version == "dev", "packaged build without version not dev")
 
         local ns = loadCore("v1")
         ForeverFilterDB = { checkedGames = { WoW = true } }
