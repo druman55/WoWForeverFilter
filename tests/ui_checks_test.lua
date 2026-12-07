@@ -7350,6 +7350,971 @@ property("Feature: name-filter-input, Task 9.2: checkbox saves the option and up
 end)
 
 ----------------------------------------------------------------------
+-- Feature: window-scale-setting, Property 1: Scale validation and read
+-- Validates: Requirements 1.2, 1.3, 1.8, 1.9, 2.2
+----------------------------------------------------------------------
+property("Feature: window-scale-setting, Property 1: Scale validation and read", function()
+    local UI = loadUI({})
+    local nan = 0 / 0
+    local inf = math.huge
+
+    local function deepEq(a, b)
+        if type(a) ~= type(b) then return false end
+        if type(a) ~= "table" then return a == b or (a ~= a and b ~= b) end
+        for k, v in pairs(a) do if not deepEq(v, b[k]) then return false end end
+        for k in pairs(b) do if a[k] == nil then return false end end
+        return true
+    end
+
+    local function deepCopy(v)
+        if type(v) ~= "table" then return v end
+        local c = {}
+        for k, x in pairs(v) do c[k] = deepCopy(x) end
+        return c
+    end
+
+    local function genScale()
+        local r = random(9)
+        if r == 1 then return 0.5 + random() end
+        if r == 2 then return pick({ 0.5, 1.0, 0.85, 1.5 }) end
+        if r == 3 then return pick({ 0.4999999, 1.5000001, 0.49, 1.51 }) end
+        if r == 4 then return pick({ 0, -0, -1, -0.85, -1e300 }) end
+        if r == 5 then return (random() < 0.5 and -1 or 1) * 10 ^ random(6, 300) end
+        if r == 6 then return pick({ nan, inf, -inf }) end
+        if r == 7 then return pick({ "0.85", "1", "", "abc" }) end
+        if r == 8 then return pick({ true, false, {}, function() end }) end
+        return nil
+    end
+
+    for i = 1, ITERATIONS do
+        local v = genScale()
+        local ctx = "(v=" .. show(v) .. ")"
+        local expectValid = type(v) == "number" and v == v and v >= 0.5 and v <= 1.5
+
+        assert(UI.IsValidScale(v) == expectValid, "IsValidScale wrong " .. ctx)
+        local norm = UI.NormalizeScale(v)
+        if expectValid then
+            assert(norm == v, "NormalizeScale changed a valid value " .. ctx)
+        else
+            assert(norm == 0.85, "NormalizeScale did not give the default " .. ctx)
+        end
+
+        local db = { other = random(100), window = { left = random(50), top = random(50) }, windowScale = v }
+        if random() < 0.3 then db.windowScale = nil end
+        local before = deepCopy(db)
+        local got = UI.ReadScale(db)
+        assert(got == UI.NormalizeScale(db.windowScale), "ReadScale ~= NormalizeScale(value) " .. ctx)
+        assert(deepEq(before, db), "ReadScale changed the db " .. ctx)
+    end
+
+    -- A non-table db reads the default.
+    for _, bad in ipairs({ false, 1, "x" }) do
+        assert(UI.ReadScale(bad) == 0.85, "non-table db did not read the default")
+    end
+    assert(UI.ReadScale(nil) == 0.85, "nil db did not read the default")
+    assert(UI.ReadScale({}) == 0.85, "empty db did not read the default")
+    assert(UI.IsValidScale(0.5) and UI.IsValidScale(1.5) and UI.IsValidScale(0.85) and UI.IsValidScale(1))
+end)
+
+----------------------------------------------------------------------
+-- Feature: window-scale-setting, Property 2: Scale write and read round trip with field preservation
+-- Validates: Requirements 1.1, 1.5, 1.6
+----------------------------------------------------------------------
+property("Feature: window-scale-setting, Property 2: Scale write and read round trip with field preservation", function()
+    local UI = loadUI({})
+    local nan = 0 / 0
+
+    local function deepEq(a, b)
+        if type(a) ~= type(b) then return false end
+        if type(a) ~= "table" then return a == b or (a ~= a and b ~= b) end
+        for k, v in pairs(a) do if not deepEq(v, b[k]) then return false end end
+        for k in pairs(b) do if a[k] == nil then return false end end
+        return true
+    end
+
+    local function deepCopy(v)
+        if type(v) ~= "table" then return v end
+        local c = {}
+        for k, x in pairs(v) do c[k] = deepCopy(x) end
+        return c
+    end
+
+    -- A db with random extra fields and an optional window table; never has windowScale.
+    local function genDb()
+        local db = {}
+        for _ = 1, random(0, 6) do
+            local key = "k" .. random(1, 12)
+            local r = random(4)
+            if r == 1 then db[key] = random(100)
+            elseif r == 2 then db[key] = genString()
+            elseif r == 3 then db[key] = random() < 0.5
+            else db[key] = { a = random(9), b = genString() } end
+        end
+        if random() < 0.6 then
+            db.window = { moved = random() < 0.5, left = random(0, 800), top = random(0, 600) }
+        end
+        return db
+    end
+
+    local function genValid()
+        local r = random(3)
+        if r == 1 then return 0.5 + random() end
+        if r == 2 then return pick({ 0.5, 0.85, 1.0, 1.5 }) end
+        return random(50, 150) / 100
+    end
+
+    local function genInvalid()
+        local r = random(6)
+        if r == 1 then return pick({ 0.4999999, 0.49, 0, -1, -0.85 }) end
+        if r == 2 then return pick({ 1.5000001, 1.51, 2, 100 }) end
+        if r == 3 then return pick({ nan, math.huge, -math.huge }) end
+        if r == 4 then return pick({ "0.85", "1", "" }) end
+        if r == 5 then return pick({ true, false, {} }) end
+        return nil
+    end
+
+    for i = 1, ITERATIONS do
+        local db = genDb()
+        local v = genValid()
+        local ctx = "(iter=" .. i .. ", v=" .. show(v) .. ")"
+
+        -- No windowScale is added by reads or by window settings calls.
+        local plain = deepCopy(db)
+        UI.ReadScale(plain)
+        assert(deepEq(plain, db), "ReadScale changed the db " .. ctx)
+        assert(plain.windowScale == nil, "ReadScale added windowScale " .. ctx)
+        UI.WriteWindowSettings(plain, random(0, 800), random(0, 600))
+        assert(plain.windowScale == nil, "WriteWindowSettings added windowScale " .. ctx)
+        UI.ResetWindowSettings(plain)
+        assert(plain.windowScale == nil, "ResetWindowSettings added windowScale " .. ctx)
+
+        -- Invalid scale: false and the db is unchanged.
+        local bad = genInvalid()
+        local beforeBad = deepCopy(db)
+        assert(UI.WriteScale(db, bad) == false, "WriteScale accepted an invalid value " .. show(bad) .. " " .. ctx)
+        assert(deepEq(beforeBad, db), "invalid WriteScale changed the db " .. show(bad) .. " " .. ctx)
+
+        -- Valid scale: true, read back equal, every other field unchanged.
+        local before = deepCopy(db)
+        assert(UI.WriteScale(db, v) == true, "WriteScale rejected a valid value " .. ctx)
+        assert(db.windowScale == v, "windowScale not stored " .. ctx)
+        assert(UI.ReadScale(db) == v, "ReadScale did not return the written value " .. ctx)
+        for k, x in pairs(before) do
+            assert(deepEq(x, db[k]), "field " .. tostring(k) .. " changed by WriteScale " .. ctx)
+        end
+        for k in pairs(db) do
+            assert(k == "windowScale" or before[k] ~= nil, "unexpected field " .. tostring(k) .. " " .. ctx)
+        end
+
+        -- An invalid write after a valid one keeps the stored scale.
+        assert(UI.WriteScale(db, genInvalid()) == false, "invalid WriteScale returned true " .. ctx)
+        assert(db.windowScale == v, "invalid WriteScale overwrote the scale " .. ctx)
+    end
+end)
+
+----------------------------------------------------------------------
+-- Feature: window-scale-setting, Property 3: Scale and window settings are independent
+-- Validates: Requirements 3.3, 6.1, 6.2, 6.3
+----------------------------------------------------------------------
+property("Feature: window-scale-setting, Property 3: Scale and window settings are independent", function()
+    local UI = loadUI({})
+
+    local function deepEq(a, b)
+        if type(a) ~= type(b) then return false end
+        if type(a) ~= "table" then return a == b or (a ~= a and b ~= b) end
+        for k, v in pairs(a) do if not deepEq(v, b[k]) then return false end end
+        for k in pairs(b) do if a[k] == nil then return false end end
+        return true
+    end
+
+    local function deepCopy(v)
+        if type(v) ~= "table" then return v end
+        local c = {}
+        for k, x in pairs(v) do c[k] = deepCopy(x) end
+        return c
+    end
+
+    -- A db with random extra fields; windowScale and window are each present or absent.
+    local function genDb()
+        local db = {}
+        for _ = 1, random(0, 6) do
+            local key = "k" .. random(1, 12)
+            local r = random(4)
+            if r == 1 then db[key] = random(100)
+            elseif r == 2 then db[key] = genString()
+            elseif r == 3 then db[key] = random() < 0.5
+            else db[key] = { a = random(9), b = genString() } end
+        end
+        if random() < 0.7 then db.windowScale = random(50, 150) / 100 end
+        if random() < 0.7 then
+            db.window = { moved = true, left = random(0, 800), top = random(0, 600) }
+        end
+        return db
+    end
+
+    for i = 1, ITERATIONS do
+        local db = genDb()
+        local ctx = "(iter=" .. i .. ")"
+
+        -- ResetScale and WriteScale leave db.window deep-equal and every other field alone.
+        local windowBefore = deepCopy(db.window)
+        UI.ResetScale(db)
+        assert(db.windowScale == nil, "ResetScale left windowScale " .. ctx)
+        assert(deepEq(windowBefore, db.window), "ResetScale changed window " .. ctx)
+
+        local v = random(50, 150) / 100
+        local before = deepCopy(db)
+        assert(UI.WriteScale(db, v) == true, "WriteScale rejected " .. show(v) .. " " .. ctx)
+        assert(deepEq(windowBefore, db.window), "WriteScale changed window " .. ctx)
+        before.windowScale = v
+        assert(deepEq(before, db), "WriteScale changed other fields " .. ctx)
+
+        -- WriteWindowSettings and ResetWindowSettings leave windowScale and other fields alone.
+        local scaleBefore = db.windowScale
+        local left, top = random(0, 800), random(0, 600)
+        local expected = deepCopy(db)
+        UI.WriteWindowSettings(db, left, top)
+        assert(db.windowScale == scaleBefore, "WriteWindowSettings changed windowScale " .. ctx)
+        expected.window = { moved = true, left = left, top = top }
+        assert(deepEq(expected, db), "WriteWindowSettings changed other fields " .. ctx)
+
+        UI.ResetWindowSettings(db)
+        assert(db.windowScale == scaleBefore, "ResetWindowSettings changed windowScale " .. ctx)
+        expected.window = nil
+        assert(deepEq(expected, db), "ResetWindowSettings changed other fields " .. ctx)
+
+        -- The same holds when windowScale is absent.
+        UI.ResetScale(db)
+        local noScale = deepCopy(db)
+        UI.WriteWindowSettings(db, left, top)
+        UI.ResetWindowSettings(db)
+        assert(deepEq(noScale, db), "window calls changed a db without windowScale " .. ctx)
+    end
+end)
+
+----------------------------------------------------------------------
+-- Feature: window-scale-setting, Property 4: Scale argument parse round trip
+-- Validates: Requirements 3.5, 3.6, 3.9
+----------------------------------------------------------------------
+property("Feature: window-scale-setting, Property 4: Scale argument parse round trip", function()
+    local UI = loadUI({})
+
+    local function genSpace()
+        local s = {}
+        for _ = 1, random(0, 4) do s[#s + 1] = pick({ " ", "\t", "\n", "\r" }) end
+        return table.concat(s)
+    end
+
+    local function mixCase(s)
+        return (s:gsub("%a", function(c)
+            if random() < 0.5 then return c:upper() end
+            return c:lower()
+        end))
+    end
+
+    for i = 1, ITERATIONS do
+        local ctx = "(iter=" .. i .. ")"
+
+        -- A number from 0.5 to 1.5 written with 0 to 6 decimals.
+        local decimals = random(0, 6)
+        local scale = 10 ^ decimals
+        local n = random(math.ceil(0.5 * scale), math.floor(1.5 * scale)) / scale
+        local body = string.format("%." .. decimals .. "f", n)
+        local text = genSpace() .. mixCase(body) .. genSpace()
+        local kind, value = UI.ParseScaleArg(text)
+        assert(kind == "set", "expected set for " .. show(text) .. ", got " .. show(kind) .. " " .. ctx)
+        assert(type(value) == "number" and math.abs(value - n) <= 1e-9,
+            "set value " .. show(value) .. " differs from " .. show(n) .. " for " .. show(text) .. " " .. ctx)
+
+        -- Empty and whitespace-only text means show.
+        local blank = genSpace()
+        local k2, v2 = UI.ParseScaleArg(blank)
+        assert(k2 == "show" and v2 == nil, "expected show for " .. show(blank) .. " " .. ctx)
+
+        -- "reset" in any case with surrounding whitespace.
+        local resetText = genSpace() .. mixCase("reset") .. genSpace()
+        local k3, v3 = UI.ParseScaleArg(resetText)
+        assert(k3 == "reset" and v3 == nil, "expected reset for " .. show(resetText) .. " " .. ctx)
+    end
+end)
+
+----------------------------------------------------------------------
+-- Feature: window-scale-setting, Property 5: Invalid scale arguments are rejected
+-- Validates: Requirements 2.3, 2.4, 3.4
+----------------------------------------------------------------------
+property("Feature: window-scale-setting, Property 5: Invalid scale arguments are rejected", function()
+    local UI = loadUI({})
+
+    local function genSpace()
+        local s = {}
+        for _ = 1, random(0, 3) do s[#s + 1] = pick({ " ", "\t", "\n" }) end
+        return table.concat(s)
+    end
+
+    local fixed = {
+        "0x1", "0X1", "0x.8", "1e0", "1E0", "5e-1", "1,5", "nan", "inf", "-inf", "+inf",
+        "0.8.5", "1..5", ".", "..", "-", "+", "abc", "reset1", "resett", "scale", "one",
+        "0,85", "1 5", "0.8 5", "0.5x", "x0.5", "1.0f", "-0.8", "+0.8", "-1", "+1",
+        "- 1", "--1", "0", "0.0", "0.49", "1.51", "2", "100", "1e1", "\0", "1\0",
+    }
+    local nonStrings = { 0.85, 1, 0, -1, 1 / 0, -1 / 0, 0 / 0, true, false, {}, function() end }
+
+    for i = 1, ITERATIONS do
+        local ctx = "(iter=" .. i .. ")"
+
+        local function expectError(text)
+            local kind, value = UI.ParseScaleArg(text)
+            assert(kind == "error" and value == nil,
+                "expected error for " .. show(text) .. ", got " .. show(kind) .. " " .. ctx)
+        end
+
+        -- Numbers below 0.5, written plainly.
+        local d = random(0, 6)
+        local sc = 10 ^ d
+        local lowMax = math.ceil(0.5 * sc) - 1
+        expectError(genSpace() .. string.format("%." .. d .. "f", random(0, lowMax) / sc) .. genSpace())
+
+        -- Numbers above 1.5.
+        local hiMin = math.floor(1.5 * sc) + 1
+        expectError(genSpace() .. string.format("%." .. d .. "f", random(hiMin, hiMin + 100 * sc) / sc) .. genSpace())
+
+        -- A valid number with a sign in front.
+        local ok = string.format("%." .. d .. "f", random(math.ceil(0.5 * sc), math.floor(1.5 * sc)) / sc)
+        expectError(pick({ "+", "-" }) .. ok)
+        expectError(pick({ "+", "-" }) .. genSpace() .. ok)
+
+        -- A valid number with a letter or symbol added.
+        local junk = pick({ "x", "e", "f", "a", ",", ";", "%", "_", "e0", "e-1" })
+        expectError(ok .. junk)
+        expectError(junk .. ok)
+
+        -- A valid number with a second decimal point.
+        local dotted = ok:find(".", 1, true) and ok or (ok .. "." .. random(0, 9))
+        expectError(dotted .. "." .. random(0, 9))
+
+        -- Random letter strings other than "reset".
+        local letters = {}
+        for _ = 1, random(1, 8) do letters[#letters + 1] = string.char(random(97, 122)) end
+        local word = table.concat(letters)
+        if word ~= "reset" then expectError(word) end
+
+        -- The fixed list and non-string inputs.
+        expectError(pick(fixed))
+        expectError(genSpace() .. pick(fixed) .. genSpace())
+        expectError(pick(nonStrings))
+    end
+    local kind = UI.ParseScaleArg(nil)
+    assert(kind == "error", "nil input was not an error")
+    for _, text in ipairs(fixed) do
+        local k = UI.ParseScaleArg(text)
+        assert(k == "error", "fixed case accepted: " .. show(text) .. " -> " .. show(k))
+    end
+end)
+
+----------------------------------------------------------------------
+-- Feature: window-scale-setting, Property 6: Unit conversion round trip
+-- Validates: Requirements 9.3
+----------------------------------------------------------------------
+property("Feature: window-scale-setting, Property 6: Unit conversion round trip", function()
+    local UI = loadUI({})
+
+    local function genScale()
+        return pick({
+            function() return 0.5 end,
+            function() return 0.85 end,
+            function() return 1.0 end,
+            function() return 1.5 end,
+            function() return 0.5 + random() end,
+            function() return random(50, 150) / 100 end,
+        })()
+    end
+    local function genCoord()
+        return pick({
+            function() return 0 end,
+            function() return random(-5000, 5000) end,
+            function() return (random() - 0.5) * 10000 end,
+            function() return (random() - 0.5) * 1e6 end,
+        })()
+    end
+    local function close(a, b)
+        return math.abs(a - b) <= 1e-9 * math.max(1, math.abs(b))
+    end
+
+    for i = 1, ITERATIONS do
+        local v, s = genCoord(), genScale()
+        local ctx = "(iter=" .. i .. ", v=" .. show(v) .. ", s=" .. show(s) .. ")"
+
+        local up = UI.FrameToUIParent(v, s)
+        assert(up == v * s, "FrameToUIParent is not v * scale " .. ctx)
+        local back = UI.UIParentToFrame(up, s)
+        assert(close(back, v), "UIParentToFrame(FrameToUIParent(v)) = " .. show(back) .. " " .. ctx)
+
+        local down = UI.UIParentToFrame(v, s)
+        assert(down == v / s, "UIParentToFrame is not v / scale " .. ctx)
+        local again = UI.FrameToUIParent(down, s)
+        assert(close(again, v), "FrameToUIParent(UIParentToFrame(v)) = " .. show(again) .. " " .. ctx)
+
+        assert(UI.FrameToUIParent(v, 1) == v and UI.UIParentToFrame(v, 1) == v,
+            "scale 1.0 is not the identity " .. ctx)
+    end
+end)
+
+----------------------------------------------------------------------
+-- Feature: window-scale-setting, Property 7: Scaled placement equals placement of the Effective_Size
+-- Validates: Requirements 4.1, 4.2, 4.3, 4.9
+----------------------------------------------------------------------
+property("Feature: window-scale-setting, Property 7: Scaled placement equals placement of the Effective_Size", function()
+    local UI = loadUI({})
+    local gap = UI.ATTACH_GAP
+    local TOL = 1e-9
+
+    local function close(a, b)
+        return math.abs(a - b) <= TOL * math.max(1, math.abs(b))
+    end
+    local function genScale()
+        return pick({
+            function() return 0.5 end,
+            function() return 0.85 end,
+            function() return 1.0 end,
+            function() return 1.5 end,
+            function() return 0.5 + random() end,
+        })()
+    end
+    local function genJunkNumber()
+        return pick({ math.huge, -math.huge, 0 / 0, "x", {}, true })
+    end
+
+    for i = 1, ITERATIONS do
+        local s = genScale()
+        local screenW, screenH = 800 + random() * 1800, 600 + random() * 1000
+        local w, h = 100 + random() * 500, 100 + random() * 500
+
+        -- Settings: moved or not moved, as in social-menu-attach Property 6.
+        local moved = random() < 0.4
+        local db = { debug = random() < 0.5 }
+        local sl, st = (random() - 0.5) * 3000, (random() - 0.5) * 2000
+        if moved then
+            db.window = { moved = true, left = sl, top = st }
+        elseif random() < 0.3 then
+            db.window = pick({ { moved = false, left = sl, top = st }, { moved = true, left = genJunkNumber(), top = st }, "x" })
+        end
+
+        -- Social geometry: nil, usable on the right, usable on the left, or junk.
+        local kind = random(4)
+        local social
+        local scale, uiScale = 0.5 + random() * 2, 0.5 + random() * 2
+        if kind == 2 then
+            local sw = 200 + random() * 200
+            local left = random() * 300
+            social = { left = left, right = left + sw, top = 300 + random() * 500, scale = scale, uiScale = uiScale }
+        elseif kind == 3 then
+            local sw = 200 + random() * 200
+            local right = (screenW - random() * 300) * uiScale / scale
+            social = { left = right - sw, right = right, top = 300 + random() * 500, scale = scale, uiScale = uiScale }
+        elseif kind == 4 then
+            social = { left = genJunkNumber(), right = random() * 500, top = random() * 500, scale = scale, uiScale = uiScale }
+            if random() < 0.5 then social = { left = 1, right = 2, top = 3 } end
+            if random() < 0.2 then social = "junk" end
+        end
+        local ctx = "(iter=" .. i .. ", s=" .. show(s) .. ", w=" .. show(w) .. ", h=" .. show(h) .. ")"
+
+        local ek, el, et, eside = UI.ResolvePlacement(db, social, w * s, h * s, screenW, screenH)
+        local rk, rl, rt, rside = UI.ComputeScaledPlacement(db, social, w, h, s, screenW, screenH)
+        assert(rk == ek, "kind " .. show(rk) .. " ~= " .. show(ek) .. " " .. ctx)
+        assert(rside == eside, "side " .. show(rside) .. " ~= " .. show(eside) .. " " .. ctx)
+        if ek == "default" then
+            assert(rl == nil and rt == nil, "default returned offsets " .. ctx)
+        else
+            assert(close(rl, el / s), "offsetX " .. show(rl) .. " ~= " .. show(el / s) .. " " .. ctx)
+            assert(close(rt, et / s), "offsetY " .. show(rt) .. " ~= " .. show(et / s) .. " " .. ctx)
+        end
+
+        -- At scale 1.0 the result equals ResolvePlacement exactly.
+        local k1, l1, t1, side1 = UI.ComputeScaledPlacement(db, social, w, h, 1.0, screenW, screenH)
+        local b1, bl, bt, bside = UI.ResolvePlacement(db, social, w, h, screenW, screenH)
+        assert(k1 == b1 and l1 == bl and t1 == bt and side1 == bside, "scale 1.0 differs from ResolvePlacement " .. ctx)
+    end
+
+    -- Right-side attach formula: Effective_Size fits on the right of the social menu.
+    for i = 1, ITERATIONS do
+        local s = genScale()
+        local uiW = 800 + random() * 2200
+        local uiH = 500 + random() * 1500
+        local ew = 50 + random() * math.min(600, uiW - gap - 100)
+        local eh = 50 + random() * (uiH - 50)
+        local w, h = ew / s, eh / s
+        local socialScale = 0.4 + random() * 1.4
+        local uiScale = 0.4 + random() * 1.4
+        local k = socialScale / uiScale
+        local rightLeft = gap + random() * (uiW - ew - gap - 1e-6)
+        local socialRight = (rightLeft - gap) / k
+        local socialLeft = socialRight - (50 + random() * 500)
+        local scaledTop = -300 + random() * (uiH + 600)
+        local socialTop = scaledTop / k
+        local social = { left = socialLeft, right = socialRight, top = socialTop, scale = socialScale, uiScale = uiScale }
+        local ctx = "(right iter=" .. i .. ", s=" .. show(s) .. ")"
+
+        local rk, rl, rt, rside = UI.ComputeScaledPlacement({}, social, w, h, s, uiW, uiH)
+        assert(rk == "attached" and rside == "right", "expected attached right, got " .. show(rk) .. "/" .. show(rside) .. " " .. ctx)
+        local expectedLeft = (socialRight * socialScale / uiScale + gap) / s
+        assert(close(rl, expectedLeft), "left " .. show(rl) .. " ~= " .. show(expectedLeft) .. " " .. ctx)
+        local expectedTop = socialTop * socialScale / uiScale
+        if expectedTop > uiH then expectedTop = uiH end
+        if expectedTop - eh < 0 then expectedTop = eh end
+        assert(close(rt, expectedTop / s), "top " .. show(rt) .. " ~= " .. show(expectedTop / s) .. " " .. ctx)
+    end
+end)
+
+----------------------------------------------------------------------
+-- Feature: window-scale-setting, Property 8: Placed window stays inside the screen without changing settings
+-- Validates: Requirements 4.5, 4.6
+----------------------------------------------------------------------
+property("Feature: window-scale-setting, Property 8: Placed window stays inside the screen without changing settings", function()
+    local UI = loadUI({})
+    local TOL = 1e-6
+
+    local function deepEqual(a, b)
+        if type(a) ~= type(b) then return false end
+        if type(a) ~= "table" then return a == b or (a ~= a and b ~= b) end
+        for k, v in pairs(a) do
+            if not deepEqual(v, b[k]) then return false end
+        end
+        for k in pairs(b) do
+            if a[k] == nil then return false end
+        end
+        return true
+    end
+    local function deepCopy(v)
+        if type(v) ~= "table" then return v end
+        local c = {}
+        for k, x in pairs(v) do c[k] = deepCopy(x) end
+        return c
+    end
+    local function genScale()
+        return pick({
+            function() return 0.5 end,
+            function() return 0.85 end,
+            function() return 1.0 end,
+            function() return 1.5 end,
+            function() return 0.5 + random() end,
+        })()
+    end
+
+    local seen = { saved = 0, attached = 0, tooWide = 0, tooTall = 0 }
+    for i = 1, ITERATIONS do
+        local s = genScale()
+        local screenW, screenH = 400 + random() * 2000, 300 + random() * 1200
+        local w, h = 100 + random() * 700, 100 + random() * 700
+        -- Force oversized windows on a share of iterations.
+        local big = random()
+        if big < 0.2 then w = (screenW / s) * (1.01 + random()) end
+        if big > 0.8 then h = (screenH / s) * (1.01 + random()) end
+
+        local db = { debug = random() < 0.5, windowScale = s }
+        local sl, st = (random() - 0.5) * 6000, (random() - 0.5) * 4000
+        if random() < 0.5 then db.window = { moved = true, left = sl, top = st } end
+
+        local social
+        local kind = random(3)
+        local socialScale, uiScale = 0.5 + random() * 2, 0.5 + random() * 2
+        if kind == 2 then
+            local sw = 200 + random() * 200
+            local left = random() * 300
+            social = { left = left, right = left + sw, top = (random() - 0.2) * 3000, scale = socialScale, uiScale = uiScale }
+        elseif kind == 3 then
+            local sw = 200 + random() * 200
+            local right = (screenW - random() * 300) * uiScale / socialScale
+            social = { left = right - sw, right = right, top = (random() - 0.2) * 3000, scale = socialScale, uiScale = uiScale }
+        end
+
+        local before = deepCopy(db)
+        local rk, rl, rt = UI.ComputeScaledPlacement(db, social, w, h, s, screenW, screenH)
+        local ctx = "(iter=" .. i .. ", s=" .. show(s) .. ", w=" .. show(w) .. ", h=" .. show(h)
+            .. ", screen=" .. show(screenW) .. "x" .. show(screenH) .. ", kind=" .. show(rk) .. ")"
+        assert(deepEqual(before, db), "db changed by ComputeScaledPlacement " .. ctx)
+
+        if rk ~= "default" then
+            local ew, eh = w * s, h * s
+            local left, top = rl * s, rt * s
+            if rk == "saved" then seen.saved = seen.saved + 1 else seen.attached = seen.attached + 1 end
+            if ew > screenW then
+                seen.tooWide = seen.tooWide + 1
+                assert(math.abs(left) <= TOL, "wide window not at left edge: " .. show(left) .. " " .. ctx)
+            else
+                assert(left >= -TOL and left + ew <= screenW + TOL,
+                    "x outside screen: left=" .. show(left) .. " " .. ctx)
+            end
+            if eh > screenH then
+                seen.tooTall = seen.tooTall + 1
+                assert(math.abs(top - screenH) <= TOL, "tall window not at top edge: " .. show(top) .. " " .. ctx)
+            else
+                assert(top <= screenH + TOL and top - eh >= -TOL,
+                    "y outside screen: top=" .. show(top) .. " " .. ctx)
+            end
+        end
+    end
+    assert(seen.saved > 0 and seen.attached > 0 and seen.tooWide > 0 and seen.tooTall > 0,
+        "generators missed a case: " .. show(seen.saved) .. "/" .. show(seen.attached) .. "/"
+        .. show(seen.tooWide) .. "/" .. show(seen.tooTall))
+end)
+
+----------------------------------------------------------------------
+-- Feature: window-scale-setting, Property 9: Drag-save then place round trip at any scale
+-- Validates: Requirements 4.4, 5.2
+----------------------------------------------------------------------
+property("Feature: window-scale-setting, Property 9: Drag-save then place round trip at any scale", function()
+    local UI = loadUI({})
+    local TOL = 1e-9
+
+    local function genScale()
+        return pick({
+            function() return 0.5 end,
+            function() return 0.85 end,
+            function() return 1.0 end,
+            function() return 1.5 end,
+            function() return 0.5 + random() end,
+        })()
+    end
+
+    for i = 1, ITERATIONS do
+        local s = genScale()
+        local screenW, screenH = 400 + random() * 2000, 300 + random() * 1200
+        -- The window fits the screen at this scale, and the dragged position
+        -- keeps it fully on screen, so clamping leaves it unchanged.
+        local w = (50 + random() * 0.6 * screenW) / s
+        local h = (50 + random() * 0.6 * screenH) / s
+        local ew, eh = w * s, h * s
+        local leftUI = random() * (screenW - ew)
+        local topUI = eh + random() * (screenH - eh)
+        local left, top = leftUI / s, topUI / s
+
+        local db = { windowScale = s }
+        UI.WriteWindowSettings(db, UI.FrameToUIParent(left, s), UI.FrameToUIParent(top, s))
+
+        local social = nil
+        if random() < 0.5 then
+            local sw = 200 + random() * 200
+            local sl = random() * 300
+            social = { left = sl, right = sl + sw, top = random() * 1000, scale = 1, uiScale = 1 }
+        end
+
+        local kind, ox, oy = UI.ComputeScaledPlacement(db, social, w, h, s, screenW, screenH)
+        local ctx = "(iter=" .. i .. ", s=" .. show(s) .. ", left=" .. show(left) .. ", top=" .. show(top)
+            .. ", w=" .. show(w) .. ", h=" .. show(h) .. ", screen=" .. show(screenW) .. "x" .. show(screenH) .. ")"
+        assert(kind == "saved", "kind should be saved, got " .. show(kind) .. " " .. ctx)
+        assert(math.abs(ox - left) <= TOL, "offsetX " .. show(ox) .. " ~= left " .. show(left) .. " " .. ctx)
+        assert(math.abs(oy - top) <= TOL, "offsetY " .. show(oy) .. " ~= top " .. show(top) .. " " .. ctx)
+    end
+end)
+
+----------------------------------------------------------------------
+-- Feature: window-scale-setting, Example tests for the scale wiring (task 3.3)
+-- Validates: Requirements 1.4, 1.7, 1.8, 1.9, 2.1, 3.1, 3.2, 3.3, 3.4, 3.7, 4.7, 4.8, 4.10, 5.1, 8.1, 9.5
+----------------------------------------------------------------------
+do
+    local function near(a, b) return type(a) == "number" and math.abs(a - b) < 1e-9 end
+
+    local function indexOfCall(win, name)
+        for i, c in ipairs(win.calls) do
+            if c[1] == name then return i end
+        end
+        return nil
+    end
+
+    local function countCalls(win, name, arg)
+        local n = 0
+        for _, c in ipairs(win.calls) do
+            if c[1] == name and (arg == nil or c[2] == arg) then n = n + 1 end
+        end
+        return n
+    end
+
+    local function lastPoint(env)
+        local pts = env.points()
+        return pts[#pts]
+    end
+
+    property("Feature: window-scale-setting, Example tests: constants and default read", function()
+        local UI = loadUI({})
+        assert(UI.DEFAULT_SCALE == 0.85, "DEFAULT_SCALE " .. tostring(UI.DEFAULT_SCALE))
+        assert(UI.MIN_SCALE == 0.5, "MIN_SCALE " .. tostring(UI.MIN_SCALE))
+        assert(UI.MAX_SCALE == 1.5, "MAX_SCALE " .. tostring(UI.MAX_SCALE))
+        assert(UI.ReadScale({}) == 0.85, "nil windowScale must read 0.85")
+        assert(UI.ReadScale({ windowScale = 1.0 }) == 1.0, "stored 1.0 must read 1.0")
+        local UI2, ns2 = loadUI({ windowScale = 1.0 })
+        assert(UI2.GetScale() == 1.0 and ns2.db.windowScale == 1.0)
+    end)
+
+    property("Feature: window-scale-setting, Example tests: UI.lua loads with windowScale undefined", function()
+        local UI, ns = loadUI({})
+        assert(UI.GetScale() == 0.85, "default scale on an empty db")
+        assert(ns.db.windowScale == nil, "load or read added windowScale")
+        local UI2 = loadUI(nil)
+        assert(UI2.GetScale() == 0.85, "default scale with no db")
+    end)
+
+    property("Feature: window-scale-setting, Example tests: create() sets the scale before the first SetPoint", function()
+        -- Empty db: default 0.85.
+        withWiring(300, 400, function(env)
+            env.ns.db.windowScale = nil
+            env.UI.Show()
+            local win = env.win
+            assert(win, "window not created")
+            local iScale, iPoint = indexOfCall(win, "SetScale"), indexOfCall(win, "SetPoint")
+            assert(iScale and iPoint and iScale < iPoint, "SetScale not before first SetPoint")
+            assert(win.calls[iScale][2] == 0.85, "SetScale arg " .. tostring(win.calls[iScale][2]))
+            assert(win.scale == 0.85, "frame scale " .. tostring(win.scale))
+            assert(env.ns.db.windowScale == nil, "create wrote windowScale")
+        end)
+        -- Stored 1.
+        withWiring(300, 400, function(env)
+            env.ns.db.windowScale = 1
+            env.UI.Show()
+            local win = env.win
+            local iScale, iPoint = indexOfCall(win, "SetScale"), indexOfCall(win, "SetPoint")
+            assert(iScale and iPoint and iScale < iPoint, "SetScale not before first SetPoint")
+            assert(win.calls[iScale][2] == 1, "SetScale arg " .. tostring(win.calls[iScale][2]))
+        end)
+    end)
+
+    property("Feature: window-scale-setting, Example tests: HandleScaleCommand set, show, reset and error", function()
+        withWiring(300, 400, function(env)
+            local UI, db = env.UI, env.ns.db
+            env.ns.db.windowScale = nil
+            UI.Show()
+            local win = env.win
+
+            -- "0.7": stores, applies, confirms.
+            UI.HandleScaleCommand("0.7")
+            assert(db.windowScale == 0.7, "stored " .. tostring(db.windowScale))
+            assert(countCalls(win, "SetScale", 0.7) == 1 and win.scale == 0.7, "SetScale(0.7) not applied")
+            assert(#env.printed == 1 and env.printed[1]:find("0.7", 1, true), "message: " .. tostring(env.printed[1]))
+
+            -- "": prints the scale and the range, writes and applies nothing.
+            local before, setCalls = optDeepCopy(db), countCalls(win, "SetScale")
+            UI.HandleScaleCommand("")
+            assert(#env.printed == 2, "show printed " .. #env.printed)
+            local msg = env.printed[2]
+            assert(msg:find("0.7", 1, true) and msg:find("0.5 to 1.5", 1, true) and msg:find("0.85", 1, true),
+                "show message: " .. msg)
+            assert(optDeepEqual(db, before), "show changed the db")
+            assert(countCalls(win, "SetScale") == setCalls, "show called SetScale")
+
+            -- "abc" and "9": error message, db and frame scale unchanged.
+            for _, bad in ipairs({ "abc", "9" }) do
+                local n = #env.printed
+                UI.HandleScaleCommand(bad)
+                assert(#env.printed == n + 1, "error printed " .. (#env.printed - n) .. " lines for " .. bad)
+                assert(env.printed[#env.printed]:find("scale must be a number from 0.5 to 1.5", 1, true),
+                    "error message: " .. env.printed[#env.printed])
+                assert(optDeepEqual(db, before), bad .. " changed the db")
+                assert(win.scale == 0.7 and countCalls(win, "SetScale") == setCalls, bad .. " changed the frame scale")
+            end
+
+            -- "reset": removes windowScale, back to 0.85.
+            local resetCalls = countCalls(win, "SetScale", 0.85)
+            UI.HandleScaleCommand("reset")
+            assert(db.windowScale == nil, "reset left windowScale")
+            assert(win.scale == 0.85 and countCalls(win, "SetScale", 0.85) == resetCalls + 1,
+                "SetScale(0.85) not applied")
+            assert(env.printed[#env.printed]:find("0.85", 1, true), "reset message: " .. env.printed[#env.printed])
+        end)
+    end)
+
+    property("Feature: window-scale-setting, Example tests: a hidden window is not shown by the command", function()
+        withWiring(300, 400, function(env)
+            local UI, db = env.UI, env.ns.db
+            -- No frame yet: the value is stored, nothing is created or shown.
+            UI.HandleScaleCommand("0.7")
+            assert(db.windowScale == 0.7 and env.win == nil, "command created or failed without a frame")
+
+            UI.Show()
+            local win = env.win
+            assert(win.scale == 0.7, "create did not read the stored scale")
+            win:Hide()
+            win.calls = {}
+            for _, arg in ipairs({ "1.2", "", "reset", "abc" }) do
+                UI.HandleScaleCommand(arg)
+                assert(win.shown == false, "'" .. arg .. "' showed the window")
+                assert(indexOfCall(win, "Show") == nil, "'" .. arg .. "' called Show")
+            end
+        end)
+    end)
+
+    property("Feature: window-scale-setting, Example tests: rescale while shown keeps window settings and re-places", function()
+        withWiring(300, 400, function(env)
+            local UI, db = env.UI, env.ns.db
+            UI.WriteWindowSettings(db, 300, 700)
+            UI.Show()
+            local win = env.win
+            win.left, win.top = 300, 700
+            local before = optDeepCopy(db.window)
+            local nPoints = #env.points()
+
+            UI.HandleScaleCommand("0.7")
+            assert(optDeepEqual(db.window, before), "window settings changed by rescale")
+            assert(win.shown == true)
+            -- ApplyScale re-anchors, then PlaceWindow places the saved position at the new size.
+            local pts = env.points()
+            assert(#pts == nPoints + 2, "expected 2 anchors, got " .. (#pts - nPoints))
+            local p = pts[#pts]
+            assert(p[2] == "TOPLEFT" and p[3] == UIParent and p[4] == "BOTTOMLEFT", "wrong anchor")
+            assert(near(p[5], 300 / 0.7) and near(p[6], 700 / 0.7),
+                "placed at " .. tostring(p[5]) .. "," .. tostring(p[6]))
+
+            -- Reset to 0.85 also leaves the saved position alone.
+            UI.HandleScaleCommand("reset")
+            assert(optDeepEqual(db.window, before), "window settings changed by reset")
+        end)
+    end)
+
+    property("Feature: window-scale-setting, Example tests: OnDragStop saves UIParent units at scale 0.7", function()
+        withWiring(300, 400, function(env)
+            local UI, db = env.UI, env.ns.db
+            db.windowScale = 0.7
+            UI.Show()
+            local win = env.win
+            assert(win.scale == 0.7)
+            win.left, win.top = 400, 800
+            win.scripts.OnDragStop(win)
+            local w = db.window
+            assert(w and w.moved == true, "position not saved")
+            assert(near(w.left, 400 * 0.7) and near(w.top, 800 * 0.7),
+                "saved " .. tostring(w.left) .. "," .. tostring(w.top))
+            assert(db.windowScale == 0.7, "drag changed the scale")
+            -- Next placement returns the dragged frame-unit position.
+            UI.PlaceWindow()
+            local p = lastPoint(env)
+            assert(near(p[5], 400) and near(p[6], 800), "re-placed at " .. tostring(p[5]) .. "," .. tostring(p[6]))
+        end)
+    end)
+
+    property("Feature: window-scale-setting, Example tests: UI.Refresh at scale 0.7 re-anchors with the offsets it read", function()
+        withWiring(300, 400, function(env)
+            local UI, db = env.UI, env.ns.db
+            db.windowScale = 0.7
+            UI.Show()
+            local win = env.win
+            win.left, win.top = 123, 456
+            env.log = {}
+            UI.Refresh()
+            local pts = env.points()
+            assert(#pts == 1, "expected one anchor, got " .. #pts)
+            local p = pts[1]
+            assert(p[2] == "TOPLEFT" and p[3] == UIParent and p[4] == "BOTTOMLEFT", "wrong anchor")
+            assert(p[5] == 123 and p[6] == 456, "anchored at " .. tostring(p[5]) .. "," .. tostring(p[6]))
+            assert(win.scale == 0.7, "Refresh changed the scale")
+        end)
+    end)
+
+    property("Feature: window-scale-setting, Example tests: the scale command leaves the social frame untouched", function()
+        withWiring(300, 400, function(env)
+            local UI = env.UI
+            local social = env.social(100, 485, 900)
+            env.stubs.FriendsFrame = social
+            UI.TryHookSocialFrames()
+            social.hooks.OnShow()
+            local win = env.win
+            assert(win and win.shown, "window not opened with the social frame")
+
+            for _, arg in ipairs({ "0.7", "", "abc", "9", "1.5", "reset" }) do
+                UI.HandleScaleCommand(arg)
+            end
+            assert(#env.violations == 0, "social frame touched: " .. table.concat(env.violations, ","))
+
+            -- Attached placement at 0.7: social right edge 485 + gap 4, in frame units.
+            UI.HandleScaleCommand("0.7")
+            local p = lastPoint(env)
+            assert(near(p[5], 489 / 0.7) and near(p[6], 900 / 0.7),
+                "attached at " .. tostring(p[5]) .. "," .. tostring(p[6]))
+            assert(env.ns.db.window == nil, "rescale wrote window settings")
+            assert(#env.violations == 0, "social frame touched: " .. table.concat(env.violations, ","))
+        end)
+    end)
+end
+
+----------------------------------------------------------------------
+-- Feature: window-scale-setting, Example tests for the slash dispatch (task 4.2)
+-- Validates: Requirements 3.8, 6.1
+----------------------------------------------------------------------
+property("Feature: window-scale-setting, Example tests: slash dispatch of /ff scale and unchanged commands", function()
+    local saved = { SlashCmdList = SlashCmdList, strtrim = strtrim, print = print,
+        GetAddOnMetadata = GetAddOnMetadata, C_AddOns = C_AddOns }
+    SlashCmdList = {}
+    strtrim = function(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+    print = function() end
+    C_AddOns = nil
+    GetAddOnMetadata = function() return "v1" end
+    local ok, err = pcall(function()
+        local ns = {}
+        assert(loadfile("ForeverFilter/Core.lua"))("ForeverFilter", ns)
+        local slash = SlashCmdList["FOREVERFILTER"]
+        assert(type(slash) == "function", "slash handler not registered")
+
+        local calls
+        local function reset() calls = {} end
+        local function rec(name)
+            return function(...)
+                calls[#calls + 1] = { name = name, n = select("#", ...), args = { ... } }
+            end
+        end
+        ns.UI = { HandleScaleCommand = rec("scale"), Toggle = rec("toggle"),
+            Show = rec("show"), ResetPosition = rec("resetpos") }
+        ns.Icons = { ToggleMinimap = rec("minimap") }
+        ns.Filter = { GetLog = function() calls[#calls + 1] = { name = "getlog", n = 0, args = {} }; return {} end }
+
+        local function only(name)
+            assert(#calls == 1 and calls[1].name == name, "expected only " .. name .. ", got "
+                .. #calls .. " call(s): " .. (calls[1] and calls[1].name or "none"))
+            return calls[1]
+        end
+
+        -- scale commands reach HandleScaleCommand with the argument text.
+        reset(); slash("scale 0.7")
+        local c = only("scale")
+        assert(c.n == 1 and c.args[1] == "0.7", "scale 0.7 passed " .. tostring(c.args[1]))
+        reset(); slash("scale")
+        c = only("scale")
+        assert(c.n == 1 and c.args[1] == "", "bare scale passed " .. tostring(c.args[1]))
+        reset(); slash("  SCALE   reset ")
+        c = only("scale")
+        assert(c.args[1] == "reset", "scale reset passed " .. tostring(c.args[1]))
+
+        -- "scaleabc" is not a scale command: falls through to the toggle.
+        reset(); slash("scaleabc")
+        only("toggle")
+
+        -- Unchanged commands.
+        reset(); slash("")
+        only("toggle")
+        reset(); slash(nil)
+        only("toggle")
+        reset(); slash("reset")
+        only("resetpos")
+        reset(); slash("minimap")
+        only("minimap")
+        reset(); slash("log")
+        only("getlog")
+
+        assert(ns.debug == false, "debug on before toggle")
+        reset(); slash("debug")
+        only("show")
+        assert(ns.debug == true, "debug not toggled on")
+        reset(); slash("debug")
+        only("show")
+        assert(ns.debug == false, "debug not toggled off")
+
+        -- A missing HandleScaleCommand does not raise and does not toggle.
+        ns.UI.HandleScaleCommand = nil
+        reset(); slash("scale 0.7")
+        assert(#calls == 0, "scale without handler fell through to " .. tostring(calls[1] and calls[1].name))
+    end)
+    SlashCmdList, strtrim, print = saved.SlashCmdList, saved.strtrim, saved.print
+    GetAddOnMetadata, C_AddOns = saved.GetAddOnMetadata, saved.C_AddOns
+    if not ok then error(err, 0) end
+end)
+
+----------------------------------------------------------------------
 -- (append further properties above this line)
 ----------------------------------------------------------------------
 
